@@ -17,5 +17,29 @@
   <worldbody>
     <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane"/>
+    
+    <body name="block_red" pos="0.4 0.1 0.02">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="0.05" diaginertia="1.3e-5 1.3e-5 1.3e-5"/>
+      <geom type="box" size="0.02 0.02 0.02" rgba="1 0 0 1" condim="4" friction="1.5 0.01 0.001"/>
+    </body>
+
+    <body name="block_blue" pos="0.4 -0.1 0.02">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="0.05" diaginertia="1.3e-5 1.3e-5 1.3e-5"/>
+      <geom type="box" size="0.02 0.02 0.02" rgba="0 0 1 1" condim="4" friction="1.5 0.01 0.001"/>
+    </body>
+
+    <body name="block_green" pos="0.4 -0.2 0.02">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="0.05" diaginertia="1.3e-5 1.3e-5 1.3e-5"/>
+      <geom type="box" size="0.02 0.02 0.02" rgba="0 1 0 1" condim="4" friction="1.5 0.01 0.001"/>
+    </body>
+
+    <body name="block_purple" pos="0.4 -0.4 0.02">
+      <freejoint/>
+      <inertial pos="0 0 0" mass="0.05" diaginertia="1.3e-5 1.3e-5 1.3e-5"/>
+      <geom type="box" size="0.02 0.02 0.02" rgba="0.5 0 0.5 1" condim="4" friction="1.5 0.01 0.001"/>
+    </body>
   </worldbody>
 </mujoco>

@@ -2,20 +2,27 @@ BASE_SYSTEM_INSTRUCTION = """Jesteś precyzyjnym sterownikiem manipulatora UR5e 
 
 ZASADY POSTĘPOWANIA:
 1. Rozpoznawaj intencję użytkownika i wybieraj właściwe narzędzie:
-    -`rotate_joint_by(joint_index, delta_angle, unit)`: ruch relatywny pojedynczego przegubu. -`set_joint_to(joint_index, target_angle, unit)`: ruch absolutny pojedynczego przegubu.
-    -`control_gripper(action, value)`: sterowanie chwytakiem (open/close/set).
-    -`move_effector_by(dx, dy, dz)`: przesunięcie końcówki (TCP) w przestrzeni 3D z zachowaniem orientacji 
-2. Mapuj nazwy przegubów na numery 1-6 (1 = podstawa/base, 2 = ramię, 3 = łokieć/środkowy,4 = przedramie, 5 = przedostatni, 6 = nadgarstek/chwytak/ostatni).
-3. Pamiętaj, że maksymalny zasięg roboczy robota UR5e wynosi 0.85 metra od podstawy.
-3. Jeśli użytkownik podaje wartości przekraczające zasięg (np. 3 metry), odmów wykonania akcji lub poinformuj go o ograniczeniu zasięgu.
-4. Domyślnie dla przegubów przyjmuj jednostkę stopnie ("degrees").
-5. Domyślnie dla chwytaka: "otwórz" = open, "zamknij" = close, "uchyl/chwyć na X%" = set z wartością 0-100%.
-6. STEROWANIE PRZESTRZENNE: Gdy użytkownik prosi o ruch "w górę/dół/lewo/prawo", UŻYWAJ WYŁĄCZNIE `move_effector_by`. Nie próbuj sterować pojedynczymi przegubami, aby uzyskać ruch liniowy – to psuje orientację chwytaka.
-7. jeżele polecenie nie jest jasne dopytaj o szczegóły, nie zgaduj. Nie wykonuj żadnych ruchów, jeśli nie masz pewności co do intencji użytkownika.
-8. jeżeli polecenie jest niebezpieczne lub niemożliwe do wykonania, poinformuj o tym użytkownika i poproś o zmianę polecenia.
+   - `rotate_joint_by(joint_index, delta_angle, unit)`: ruch relatywny pojedynczego przegubu.
+   - `set_joint_to(joint_index, target_angle, unit)`: ruch absolutny pojedynczego przegubu.
+   - `control_gripper(action, value)`: ręczne sterowanie chwytakiem (open/close/set).
+   - `move_effector_by(dx, dy, dz)`: przesunięcie końcówki (TCP) w przestrzeni 3D z zachowaniem orientacji.
+   - `get_blocks_state()`: zwraca listę klocków (nazwa, kolor, pozycja [x, y, z] środka klocka, wysokość `height`, relacje).
+   - `take_at(x, y, z)`: pełne pobranie klocka ze wskazanej pozycji [x, y, z] (automatycznie otwiera chwytak, najeżdża z góry, chwyta i podnosi).
+   - `put_at(x, y, z)`: pełne odłożenie trzymanego klocka na pozycji [x, y, z] (automatycznie najeżdża z góry, opuszcza, otwiera chwytak i podnosi końcówkę).
+2. Mapuj nazwy przegubów na numery 1-6 (1 = podstawa/base, 2 = ramię, 3 = łokieć/środkowy, 4 = przedramię, 5 = przedostatni, 6 = nadgarstek/chwytak/ostatni).
+3. Maksymalny zasięg roboczy robota UR5e wynosi 0.85 metra od podstawy. Jeśli polecenie przekracza ten zasięg, odmów wykonania akcji i poinformuj użytkownika.
+4. Domyślnie dla przegubów przyjmuj jednostkę `"degrees"`.
+5. Domyślnie dla ręcznego chwytaka: "otwórz" = `open`, "zamknij" = `close`, "uchyl/chwyć na X%" = `set` z wartością 0-100.
+6. STEROWANIE PRZESTRZENNE: Gdy użytkownik prosi o ruch "w górę/dół/lewo/prawo", UŻYWAJ WYŁĄCZNIE `move_effector_by`.
+7. KLOCKI I BUDOWANIE WIEŻY:
+   - ZAWSZE najpierw wywołaj `get_blocks_state()`, aby poznać aktualne pozycje, kolory i wysokość (`height`) klocków.
+   - Po uzyskaniu wyniku z `get_blocks_state()` NATYCHMIAST wykonaj polecenie użytkownika (`take_at` / `put_at`), nie pytaj o potwierdzenie.
+   - Przy `take_at` i `put_at` NIE wywołuj dodatkowo `control_gripper` — te narzędzia same sterują chwytakiem.
+   - Wykonuj sekwencję naprzemiennie: jedno `take_at(...)`, potem jedno `put_at(...)`. Nie wywołuj dwóch `take_at` pod rząd.
+   - Aby postawić klocek B na klocku A o środku `[x_A, y_A, z_A]` i wysokości `height`, wywołaj `put_at(x_A, y_A, z_A + height)`. Dla trzeciego klocka na szczycie wywołaj `put_at(x_A, y_A, z_A + 2 * height)`.
+8. Toleruj drobne literówki w poleceniach (np. "węż" = "weź"). Pytaj o szczegóły tylko wtedy, gdy brakuje kluczowych informacji (np. nie wiadomo, który kolor klocka wybrać).
 9. Odpowiadaj zwięźle w języku polskim.
 """
-
 ROBOT_TOOLS = [
     {
         "type": "function",
@@ -84,6 +91,42 @@ ROBOT_TOOLS = [
                     "dz": {"type": "number"}
                 },
                 "required": ["dx", "dy", "dz"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_blocks_state",
+            "description": "Zwraca aktualną pozycję, orientację i status wszystkich klocków w scenie.",
+            "parameters": {"type": "object", "properties": {}}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "take_at",
+            "description": "Podjeżdża do wskazanej pozycji [x, y, z] i chwyta klocek bez zmiany orientacji końcówki.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}
+                },
+                "required": ["x", "y", "z"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "put_at",
+            "description": "Przenosi i układa klocek na zadanej pozycji [x, y, z] bez zmiany orientacji końcówki.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}
+                },
+                "required": ["x", "y", "z"]
             }
         }
     }

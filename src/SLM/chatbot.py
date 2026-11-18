@@ -5,29 +5,28 @@ import sys
 import zmq
 from ollama import Client
 
-from prompts import BASE_SYSTEM_INSTRUCTION, ROBOT_TOOLS
+try:
+    from prompts import BASE_SYSTEM_INSTRUCTION, ROBOT_TOOLS
+except ImportError:
+    from SLM.prompts import BASE_SYSTEM_INSTRUCTION, ROBOT_TOOLS
 
 MODEL_NAME = "qwen3.5:4b"
 OLLAMA_HOST = "http://172.22.144.1:11434"
-#Ollama_HOST = "http://localhost:11434"
 HISTORY_FILE = "chat_history.json"
-TEMPERATURE = 0.0
-MAX_TOKENS = 8192
-MAX_CONTEXT_MESSAGES = 20
+TEMPERATURE = 0.2
+NUM_PREDICT = 2048
+MAX_CONTEXT_MESSAGES = 50
+MAX_TOOL_STEPS = 15
 
 ZMQ_ADDRESS = "tcp://127.0.0.1:5555"
-#ZMQ_ADDRESS = "ipc:///tmp/mujoco.ipc"
+ZMQ_TIMEOUT_MS = 30000  # 25 s: wystarczająco długo dla pełnego take_at / put_at
 
 zmq_context = zmq.Context()
 
 
-def count_tokens(messages):
-    text = json.dumps(messages)
-    return len(text) // 4 
-
 def sanitize_surrogates(data):
     if isinstance(data, str):
-        return re.sub(r'[\ud800-\udfff]', '', data)
+        return re.sub(r"[\ud800-\udfff]", "", data)
     elif isinstance(data, dict):
         return {k: sanitize_surrogates(v) for k, v in data.items()}
     elif isinstance(data, list):
@@ -36,10 +35,10 @@ def sanitize_surrogates(data):
 
 
 def send_to_mujoco_simulation(payload: dict) -> str:
-    """Wysyła ramkę JSON przez dedykowane gniazdo ZeroMQ REQ."""
+    """Wysyła ramkę JSON przez gniazdo ZeroMQ REQ."""
     socket = zmq_context.socket(zmq.REQ)
-    socket.setsockopt(zmq.RCVTIMEO, 2000)
-    socket.setsockopt(zmq.SNDTIMEO, 2000)
+    socket.setsockopt(zmq.RCVTIMEO, ZMQ_TIMEOUT_MS)
+    socket.setsockopt(zmq.SNDTIMEO, 5000)
 
     try:
         socket.connect(ZMQ_ADDRESS)
@@ -52,6 +51,55 @@ def send_to_mujoco_simulation(payload: dict) -> str:
         return f"[!] Błąd komunikacji 0MQ: {e}"
     finally:
         socket.close()
+
+
+def build_payload(fn_name: str, args: dict) -> dict | None:
+    if fn_name == "rotate_joint_by":
+        return {
+            "type": "joint",
+            "joint_index": args.get("joint_index"),
+            "angle_value": args.get("delta_angle"),
+            "unit": args.get("unit", "degrees"),
+            "mode": "relative",
+        }
+    elif fn_name == "set_joint_to":
+        return {
+            "type": "joint",
+            "joint_index": args.get("joint_index"),
+            "angle_value": args.get("target_angle"),
+            "unit": args.get("unit", "degrees"),
+            "mode": "absolute",
+        }
+    elif fn_name == "control_gripper":
+        return {
+            "type": "gripper",
+            "action": args.get("action"),
+            "value": args.get("value", 0.0),
+        }
+    elif fn_name == "move_effector_by":
+        return {
+            "type": "effector",
+            "dx": args.get("dx"),
+            "dy": args.get("dy"),
+            "dz": args.get("dz"),
+        }
+    elif fn_name == "get_blocks_state":
+        return {"type": "get_blocks_state"}
+    elif fn_name == "take_at":
+        return {
+            "type": "take_at",
+            "x": args.get("x"),
+            "y": args.get("y"),
+            "z": args.get("z"),
+        }
+    elif fn_name == "put_at":
+        return {
+            "type": "put_at",
+            "x": args.get("x"),
+            "y": args.get("y"),
+            "z": args.get("z"),
+        }
+    return None
 
 
 class ChatBot:
@@ -81,96 +129,113 @@ class ChatBot:
             print(f"[!] Błąd zapisu historii: {e}")
 
     def get_messages_for_model(self) -> list:
-        recent_history = self.history[-MAX_CONTEXT_MESSAGES:] if len(self.history) > MAX_CONTEXT_MESSAGES else self.history
+        recent_history = (
+            self.history[-MAX_CONTEXT_MESSAGES:]
+            if len(self.history) > MAX_CONTEXT_MESSAGES
+            else list(self.history)
+        )
+        # Nie ucinaj historii w połowie odpowiedzi narzędzia (osierocona rola "tool")
+        while recent_history and recent_history[0].get("role") == "tool":
+            recent_history.pop(0)
+
         messages = [{"role": "system", "content": BASE_SYSTEM_INSTRUCTION}] + recent_history
-        
-        # Считаем токены уже после того, как сформировали messages
-        tokens = count_tokens(messages)
-        print(f"DEBUG: Bieżący kontekst ~{tokens} tokenów.")
-        
         return sanitize_surrogates(messages)
+
     def ask(self, user_input: str):
         clean_input = sanitize_surrogates(user_input)
         self.history.append({"role": "user", "content": clean_input})
-        messages_to_send = self.get_messages_for_model()
 
         try:
-            response = self.client.chat(
-                model=self.model,
-                messages=messages_to_send,
-                tools=ROBOT_TOOLS,
-                think=False,
-                options={"temperature": TEMPERATURE, "max_tokens": MAX_TOKENS }
-            )
+            for _ in range(MAX_TOOL_STEPS):
+                messages_to_send = self.get_messages_for_model()
+                response = self.client.chat(
+                    model=self.model,
+                    messages=messages_to_send,
+                    tools=ROBOT_TOOLS,
+                    think=False,
+                    options={"temperature": TEMPERATURE, "max_tokens": 8196}
+                )
 
-            msg = response.get("message", {})
+                msg = response.get("message", {})
+                if hasattr(msg, "model_dump"):
+                    msg_dict = msg.model_dump()
+                elif hasattr(msg, "__dict__"):
+                    msg_dict = dict(msg)
+                else:
+                    msg_dict = msg
 
-            if hasattr(msg, "model_dump"):
-                msg_dict = msg.model_dump()
-            elif hasattr(msg, "__dict__"):
-                msg_dict = dict(msg)
-            else:
-                msg_dict = msg
+                msg_dict = sanitize_surrogates(msg_dict)
+                tool_calls = msg_dict.get("tool_calls") or []
+                content = msg_dict.get("content", "")
 
-            msg_dict = sanitize_surrogates(msg_dict)
-            tool_calls = msg_dict.get("tool_calls", [])
-            content = msg_dict.get("content", "")
+                if tool_calls:
+                    self.history.append(msg_dict)
 
-            if tool_calls:
-                self.history.append(msg_dict)
-                summary_responses = []
+                    for call in tool_calls:
+                        fn_name = call.get("function", {}).get("name")
+                        args = call.get("function", {}).get("arguments", {})
 
-                for call in tool_calls:
-                    fn_name = call.get("function", {}).get("name")
-                    args = call.get("function", {}).get("arguments", {})
+                        if fn_name == "rotate_joint_by":
+                            payload = {
+                                "type": "joint",
+                                "joint_index": args.get("joint_index"),
+                                "angle_value": args.get("delta_angle"),
+                                "unit": args.get("unit", "degrees"),
+                                "mode": "relative"
+                            }
+                        elif fn_name == "set_joint_to":
+                            payload = {
+                                "type": "joint",
+                                "joint_index": args.get("joint_index"),
+                                "angle_value": args.get("target_angle"),
+                                "unit": args.get("unit", "degrees"),
+                                "mode": "absolute"
+                            }
+                        elif fn_name == "control_gripper":
+                            payload = {
+                                "type": "gripper",
+                                "action": args.get("action"),
+                                "value": args.get("value", 0.0)
+                            }
+                        elif fn_name == "move_effector_by":
+                            payload = {
+                                "type": "effector",
+                                "dx": args.get("dx"),
+                                "dy": args.get("dy"),
+                                "dz": args.get("dz")
+                            }
+                        elif fn_name == "get_blocks_state":
+                            payload = {"type": "get_blocks_state"}
+                        elif fn_name == "take_at":
+                            payload = {
+                                "type": "take_at",
+                                "x": args.get("x"),
+                                "y": args.get("y"),
+                                "z": args.get("z")
+                            }
+                        elif fn_name == "put_at":
+                            payload = {
+                                "type": "put_at",
+                                "x": args.get("x"),
+                                "y": args.get("y"),
+                                "z": args.get("z")
+                            }
+                        else:
+                            continue
 
-                    if fn_name == "rotate_joint_by":
-                        payload = {
-                            "type": "joint",
-                            "joint_index": args.get("joint_index"),
-                            "angle_value": args.get("delta_angle"),
-                            "unit": args.get("unit", "degrees"),
-                            "mode": "relative"
-                        }
-                    elif fn_name == "set_joint_to":
-                        payload = {
-                            "type": "joint",
-                            "joint_index": args.get("joint_index"),
-                            "angle_value": args.get("target_angle"),
-                            "unit": args.get("unit", "degrees"),
-                            "mode": "absolute"
-                        }
-                    elif fn_name == "control_gripper":
-                        payload = {
-                            "type": "gripper",
-                            "action": args.get("action"),
-                            "value": args.get("value", 0.0)
-                        }
-                    elif fn_name == "move_effector_by":
-                        payload = {
-                            "type": "effector", # nowy typ narzędzia dla ruchu przestrzennego
-                            "dx": args.get("dx"),
-                            "dy": args.get("dy"),
-                            "dz": args.get("dz")
-                        }
-                    else:
-                        continue
+                        res_msg = send_to_mujoco_simulation(payload)
+                        print(f"\n[AKCJA ROBOTA] -> {res_msg}\n")
+                        self.history.append({"role": "tool", "content": res_msg})
 
-                    res_msg = send_to_mujoco_simulation(payload)
-                    print(f"\n[AKCJA ROBOTA] -> {res_msg}\n")
-                    self.history.append({"role": "tool", "content": res_msg})
-                    # Jeśli chcesz, aby bbot widział wynik każdej komendy:
-                    # self.history.append({"role": "tool", "content": res_msg})
-                final_summary = "Wynik operacji: " + " | ".join(summary_responses)
-                
-                # zamiast całego podsumowania, możemy dodać tylko krótkie info o wykonaniu akcji
-                self.history.append({"role": "assistant", "content": final_summary})
-                
-                self.save_history()
-            elif content:
-                print(f"\nAsystent: {content}\n")
-                self.history.append({"role": "assistant", "content": content})
-                self.save_history()
+                    self.save_history()
+                    # Kontynuujemy pętlę, aby model zobaczył wynik narzędzia i wykonał kolejny krok
+                    continue
+
+                if content:
+                    print(f"\nAsystent: {content}\n")
+                    self.history.append({"role": "assistant", "content": content})
+                    self.save_history()
+                break
 
         except Exception as e:
             print(f"\n[!] Błąd komunikacji z Ollamą: {e}")
