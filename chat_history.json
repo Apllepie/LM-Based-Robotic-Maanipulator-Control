@@ -1,1 +1,52 @@
-[]
+[
+  {
+    "role": "user",
+    "content": "podnieś fioletowy klocek"
+  },
+  {
+    "role": "assistant",
+    "content": "",
+    "thinking": "Użytkownik prosi o podniesienie fioletowego klocka. Muszę najpierw sprawdzić stan sceny, aby znaleźć pozycję fioletowego klocka.\n\nZgodnie z zasadami:\n1. Najpierw wywołam get_blocks_state() aby poznać pozycje wszystkich klocków\n2. Następnie użyję take_at() do podjęcia klocka\n3. Potem put_at() do podniesienia (ale to narzędzie służy do układowania, nie podnoszenia)\n\nW rzeczywistości:\n- take_at() chwyta klocek i podnosi go\n- put_at() układa klocek na zadanej pozycji\n\nAby \"podnieść\" klocek, muszę najpierw go podjąć (take_at), a następnie... w tym środowisku nie ma narzędzia do utrzymania klocka w powietrzu. take_at() automatycznie podnosi klocek po chwytniu.\n\nNajpierw sprawdzę stan sceny.",
+    "images": null,
+    "tool_name": null,
+    "tool_calls": [
+      {
+        "function": {
+          "name": "get_blocks_state",
+          "arguments": {}
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": "{\"blocks\": [{\"name\": \"block_red\", \"color\": \"red\", \"position\": [0.4, 0.1, 0.0199], \"height\": 0.04, \"is_near_others\": false, \"is_stacked_on\": null, \"has_block_on_top\": null}, {\"name\": \"block_blue\", \"color\": \"blue\", \"position\": [0.4, -0.1, 0.0199], \"height\": 0.04, \"is_near_others\": false, \"is_stacked_on\": null, \"has_block_on_top\": null}, {\"name\": \"block_green\", \"color\": \"green\", \"position\": [0.4, -0.2, 0.0199], \"height\": 0.04, \"is_near_others\": false, \"is_stacked_on\": null, \"has_block_on_top\": null}, {\"name\": \"block_purple\", \"color\": \"purple\", \"position\": [0.4, -0.4, 0.0199], \"height\": 0.04, \"is_near_others\": false, \"is_stacked_on\": null, \"has_block_on_top\": null}]}"
+  },
+  {
+    "role": "assistant",
+    "content": "",
+    "thinking": "Fioletowy klocek znajduje się na pozycji [0.4, -0.4, 0.0199]. Teraz użyję take_at() aby podjąć go.",
+    "images": null,
+    "tool_name": null,
+    "tool_calls": [
+      {
+        "function": {
+          "name": "take_at",
+          "arguments": {
+            "x": 0.4,
+            "y": -0.4,
+            "z": 0.0199
+          }
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": "Pobrano klocek z pozycji [0.4, -0.4, 0.0199] i podniesiono."
+  },
+  {
+    "role": "assistant",
+    "content": "Fioletowy klocek został podjęty i podniesiony."
+  }
+]

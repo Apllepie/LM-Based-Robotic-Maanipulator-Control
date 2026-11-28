@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import zmq
+from pathlib import Path
 from ollama import Client
 
 try:
@@ -10,20 +11,13 @@ try:
 except ImportError:
     from SLM.prompts import BASE_SYSTEM_INSTRUCTION, ROBOT_TOOLS
 
-MODEL_NAME = "qwen3.5:4b"
-OLLAMA_HOST = "http://172.22.144.1:11434"
-HISTORY_FILE = "chat_history.json"
-TEMPERATURE = 0.2
-TOP_P = None
-TOP_K = None
-THINKING = True # Jeśli True, model będzie "myślał" dłużej, generując bardziej przemyślane odpowiedzi.
-NUM_PREDICT = 4096
-NUM_CTX = 16384
-MAX_CONTEXT_MESSAGES = 120
-MAX_TOOL_STEPS = 45
+# Add src/ to sys.path so "config" and "SLM.*" always import cleanly
+SRC_DIR = str(Path(__file__).resolve().parent.parent)
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
 
-ZMQ_ADDRESS = "tcp://127.0.0.1:5555"
-ZMQ_TIMEOUT_MS = 30000  # 25 s: wystarczająco długo dla pełnego take_at / put_at
+import config
+
 
 zmq_context = zmq.Context()
 
@@ -41,11 +35,11 @@ def sanitize_surrogates(data):
 def send_to_mujoco_simulation(payload: dict) -> str:
     """Wysyła ramkę JSON przez gniazdo ZeroMQ REQ."""
     socket = zmq_context.socket(zmq.REQ)
-    socket.setsockopt(zmq.RCVTIMEO, ZMQ_TIMEOUT_MS)
+    socket.setsockopt(zmq.RCVTIMEO, config.ZMQ_TIMEOUT_MS)
     socket.setsockopt(zmq.SNDTIMEO, 5000)
 
     try:
-        socket.connect(ZMQ_ADDRESS)
+        socket.connect(config.ZMQ_CONNECT_ADDRESS)
         socket.send_json(payload)
         response = socket.recv_json()
         return response.get("message", "Wykonano.")
@@ -134,8 +128,8 @@ class ChatBot:
 
     def get_messages_for_model(self) -> list:
         recent_history = (
-            self.history[-MAX_CONTEXT_MESSAGES:]
-            if len(self.history) > MAX_CONTEXT_MESSAGES
+            self.history[-config.MAX_CONTEXT_MESSAGES:]
+            if len(self.history) > config.MAX_CONTEXT_MESSAGES
             else list(self.history)
         )
         # Nie ucinaj historii w połowie odpowiedzi narzędzia (osierocona rola "tool")
@@ -161,7 +155,7 @@ class ChatBot:
         )
 
         try:
-            for _ in range(MAX_TOOL_STEPS):
+            for _ in range(config.MAX_TOOL_STEPS):
                 messages_to_send = self.get_messages_for_model()
                 if nudged_after_put:
                     messages_to_send.append({
@@ -179,13 +173,13 @@ class ChatBot:
                     model=self.model,
                     messages=messages_to_send,
                     tools=ROBOT_TOOLS,
-                    think=THINKING,
+                    think=config.THINKING,
                     options={
-                        "temperature": TEMPERATURE,
-                        "top_p": TOP_P,
-                        "top_k": TOP_K,
-                        "num_predict": NUM_PREDICT,
-                        "num_ctx": NUM_CTX,
+                        "temperature": config.TEMPERATURE,
+                        "top_p": config.TOP_P,
+                        "top_k": config.TOP_K,
+                        "num_predict": config.NUM_PREDICT,
+                        "num_ctx": config.NUM_CTX,
                     },
                 )
 
@@ -267,10 +261,10 @@ class ChatBot:
 
 
 def main():
-    bot = ChatBot(host=OLLAMA_HOST, model=MODEL_NAME, history_file=HISTORY_FILE)
-    print(f"=== Sterownik CzatBot ZMQ ({MODEL_NAME}) ===")
+    bot = ChatBot(host=config.OLLAMA_HOST, model=config.MODEL_NAME, history_file=config.HISTORY_FILE)
+    print(f"=== Sterownik CzatBot ZMQ ({config.MODEL_NAME}) ===")
     print(f"Załadowano wiadomości z historii: {len(bot.history)}")
-    print(f"Połączenie ZMQ: {ZMQ_ADDRESS}\n")
+    print(f"Połączenie ZMQ: {config.ZMQ_CONNECT_ADDRESS}\n")
 
     while True:
         try:

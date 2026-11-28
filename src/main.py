@@ -14,14 +14,7 @@ import robots.gripper_connection as gripper_connection
 from scene_state import Block
 from scenes import list_scenes
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-ROBOT_PATH = PROJECT_DIR / "models" / "universal_robots_ur5e" / "scene.xml"
-GRIPPER_PATH = PROJECT_DIR / "models" / "robotiq_2f85" / "2f85.xml"
-
-ZMQ_ADDRESS = "tcp://*:5555"
-
-MAX_JOINT_VELOCITY = 1.5
-MAX_GRIPPER_VELOCITY = 255.0
+import config
 
 
 def parse_args():
@@ -38,13 +31,13 @@ def parse_args():
 
 
 ARGS = parse_args()
-model, data = gripper_connection.create_robot(ROBOT_PATH, GRIPPER_PATH, scene_name=ARGS.scene)
+model, data = gripper_connection.create_robot(config.ROBOT_PATH, config.GRIPPER_PATH, scene_name=ARGS.scene)
 
 gripper_actuator_id = gripper_connection.get_gripper_actuator_id(model)
 ctrl_range = model.actuator_ctrlrange[gripper_actuator_id]
 GRIPPER_MIN_CTRL, GRIPPER_MAX_CTRL = float(ctrl_range[0]), float(ctrl_range[1])
 
-q_home = np.array([0.0, -1.57, 1.57, -1.57, -1.57, 0.0])
+q_home = config.Q_HOME
 data.qpos[:6] = q_home
 data.ctrl[:6] = q_home
 data.ctrl[gripper_actuator_id] = GRIPPER_MIN_CTRL
@@ -178,8 +171,8 @@ def move_to_pose(ik: DifferentialIK, target_pos: np.ndarray, target_rot: np.ndar
 def zmq_server_thread():
     context = zmq.Context()
     socket = context.socket(zmq.REP)
-    socket.bind(ZMQ_ADDRESS)
-    print(f"[MuJoCo 0MQ Server] Nasłuchiwanie na {ZMQ_ADDRESS}...")
+    socket.bind(config.ZMQ_BIND_ADDRESS)
+    print(f"[MuJoCo 0MQ Server] Nasłuchiwanie na {config.ZMQ_BIND_ADDRESS}...")
 
     ik_data = mujoco.MjData(model)
     ik = DifferentialIK(model, ik_data)
@@ -305,11 +298,11 @@ def main():
 
             with lock:
                 arm_diff = q_target - data.ctrl[:6]
-                max_arm_step = MAX_JOINT_VELOCITY * dt
+                max_arm_step = config.MAX_JOINT_VELOCITY * dt
                 data.ctrl[:6] += np.clip(arm_diff, -max_arm_step, max_arm_step)
 
                 g_diff = gripper_target - data.ctrl[gripper_actuator_id]
-                max_g_step = MAX_GRIPPER_VELOCITY * dt
+                max_g_step = config.MAX_GRIPPER_VELOCITY * dt
                 data.ctrl[gripper_actuator_id] += np.clip(g_diff, -max_g_step, max_g_step)
 
                 mujoco.mj_step(model, data)
