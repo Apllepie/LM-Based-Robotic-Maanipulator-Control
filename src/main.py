@@ -11,7 +11,7 @@ import mujoco.viewer
 
 from kinematics import DifferentialIK
 import robots.gripper_connection as gripper_connection
-from block import Block
+from scene_state import Block
 from scenes import list_scenes
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -158,8 +158,10 @@ def move_to_pose(ik: DifferentialIK, target_pos: np.ndarray, target_rot: np.ndar
     global q_target
     with lock:
         q_start = data.qpos[:6].copy()
+        qpos_full = data.qpos.copy()  # snapshot of live arm + gripper + all blocks
 
-    q_sol, success = ik.solve_ik_6d(target_pos, target_rot, q_start, max_steps=250)
+    q_sol, success = ik.solve_ik_6d(
+        target_pos, target_rot, q_start, qpos_full=qpos_full, max_steps=250)
     if not success:
         return False
 
@@ -280,9 +282,7 @@ def zmq_server_thread():
                 move_to_pose(ik, np.array([x, y, z_place + 0.15]), HOME_ROT)
                 socket.send_json({"status": "ok", "message": f"Odłożono klocek na pozycji [{x}, {y}, {z}] i podniesiono końcówkę."})
 
-                set_gripper_and_wait(GRIPPER_MIN_CTRL)
-                move_to_pose(ik, np.array([x, y, z + 0.15]), HOME_ROT)
-                socket.send_json({"status": "ok", "message": f"Odłożono klocek na pozycji [{x}, {y}, {z}] i podniesiono końcówkę."})
+            
         except Exception as e:
             try:
                 socket.send_json({"status": "error", "message": f"Błąd serwera: {e}"})

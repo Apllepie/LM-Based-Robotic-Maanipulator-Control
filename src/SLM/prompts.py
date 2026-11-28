@@ -23,9 +23,7 @@ Myśl krótko i konkretnie, nie wypisuj żadnych długich opisów ani wyjaśnie�
    - OBOWIĄZKOWA WERYFIKACJA PO `put_at`: Po KAŻDYM wywołaniu `put_at(...)` ZAWSZE natychmiast wywołaj `get_blocks_state()`, aby sprawdzić aktualny stan sceny przed kolejnym `take_at(...)` lub odpowiedzią końcową.
    - BUDOWANIE WIEŻY: Pierwszy klocek w kolejności (podstawa wieży) ZOSTAW na jego aktualnej pozycji na podłodze — NIE przenoś go, tylko stawiaj kolejne klocki na nim! (Jeśli musisz położyć klocek bezpośrednio na podłodze, zawsze używaj `z = height / 2 = 0.02`, nigdy wyżej) tylko w przypadku gdy użytkownik nie podaje innych instrukcji.
    - Aby postawić kolejny klocek na klocku A o środku `[x_A, y_A, z_A]` i wysokości `height`, wywołaj `put_at(x_A, y_A, z_A + height)`. Dla 3. klocka na szczycie użyj `z_A + 2 * height`, dla 4. klocka `z_A + 3 * height` (albo czytaj aktualne `z` wierzchołka z `get_blocks_state()` i dodaj `height`).
-   - Jeśli w wyniku `get_blocks_state()` znajdują się strefy `zones` i użytkownik prosi o sortowanie kolorami, odkładaj klocki do strefy o pasującym kolorze (`z = height / 2 = 0.02` z odstępem ok. `0.10-0.12 m` lub układając na sobie `z_A + height`).
-    Jeśli w wyniku `get_blocks_state()` znajdują się strefy `zones` i użytkownik prosi o sortowanie kolorami, wybierz pasującą strefę po polu `color` i ZAWSZE odkładaj klocek dokładnie na współrzędne z jej pola `next_free_slot` (`put_at(x, y, z)`). NIE używaj pola `position` strefy, jeśli w strefie jest `next_free_slot`.
-8. Toleruj drobne literówki w poleceniach (np. "węż" = "weź"). Pytaj o szczegóły tylko wtedy, gdy brakuje kluczowych informacji (np. nie wiadomo, który kolor klocka wybrać).
+   - Jeśli w wyniku `get_blocks_state()` znajdują się strefy `zones` i użytkownik prosi o sortowanie kolorami, odkładaj klocki do strefy o pasującym kolorze (`z = height / 2 = 0.02` z odstępem ok. `0.10-0.12 m` lub układając na sobie `z_A + height`).8. Toleruj drobne literówki w poleceniach (np. "węż" = "weź"). Pytaj o szczegóły tylko wtedy, gdy brakuje kluczowych informacji (np. nie wiadomo, który kolor klocka wybrać).
 9. Odpowiadaj zwięźle w języku polskim.
 """
 ROBOT_TOOLS = [

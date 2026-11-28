@@ -82,10 +82,11 @@ class DifferentialIK:
         q_seed: np.ndarray,
         max_steps: int,
         nullspace_gain: float = 0.05,
+        qpos_full: np.ndarray | None = None,
     ) -> tuple[np.ndarray, bool]:
         data_temp = mujoco.MjData(self.model)
         # Zachowaj aktualny stan klocków i chwytaka przy sprawdzaniu kolizji
-        data_temp.qpos[:] = self.data.qpos[:]
+        data_temp.qpos[:] = qpos_full if qpos_full is not None else self.data.qpos[:]
         q_calc = q_seed.copy()
 
         # Dopasuj bazowy obrót q_preferred[0] do kierunku celu, aby null-space nie ciągnął bazy do 0
@@ -135,6 +136,7 @@ class DifferentialIK:
         target_rot: np.ndarray,
         q_init: np.ndarray,
         max_steps: int = 250,
+        qpos_full: np.ndarray | None = None,
     ) -> tuple[np.ndarray, bool]:
         """
         Rozwiązuje IK 6D z weryfikacją kolizji i bezpiecznej postury.
@@ -142,7 +144,9 @@ class DifferentialIK:
         ponawia próbę z bezpiecznych konfiguracji startowych (elbow-up).
         """
         # 1. Próba z bieżącej pozycji (najkrótszy ruch, jeśli bezpieczny)
-        q_sol, ok = self._run_ik_from_seed(target_pos, target_rot, q_init, max_steps)
+        q_sol, ok = self._run_ik_from_seed(
+            target_pos, target_rot, q_init, max_steps, qpos_full=qpos_full
+        )
         if ok:
             return q_sol, True
 
@@ -151,11 +155,13 @@ class DifferentialIK:
         seeds = [
             np.array([base_yaw, -1.57, 1.57, -1.57, -1.57, 0.0]),
             np.array([base_yaw, -1.20, 1.80, -2.17, -1.57, 0.0]),
-            np.array([base_yaw + np.pi, -1.57, -1.57, 0.0, 1.57, 0.0]),  # alternatywne ramię dla bliskich celów
+            np.array([base_yaw + np.pi, -1.57, -1.57, 0.0, 1.57, 0.0]),
         ]
 
         for seed in seeds:
-            q_sol, ok = self._run_ik_from_seed(target_pos, target_rot, seed, max_steps)
+            q_sol, ok = self._run_ik_from_seed(
+                target_pos, target_rot, seed, max_steps, qpos_full=qpos_full
+            )
             if ok:
                 return q_sol, True
 
