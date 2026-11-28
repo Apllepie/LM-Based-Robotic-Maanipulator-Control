@@ -1,3 +1,5 @@
+import argparse
+import json
 from pathlib import Path
 import time
 import threading
@@ -10,6 +12,7 @@ import mujoco.viewer
 from kinematics import DifferentialIK
 import robots.gripper_connection as gripper_connection
 from block import Block
+from scenes import list_scenes
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 ROBOT_PATH = PROJECT_DIR / "models" / "universal_robots_ur5e" / "scene.xml"
@@ -20,7 +23,22 @@ ZMQ_ADDRESS = "tcp://*:5555"
 MAX_JOINT_VELOCITY = 1.5
 MAX_GRIPPER_VELOCITY = 255.0
 
-model, data = gripper_connection.create_robot(ROBOT_PATH, GRIPPER_PATH)
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Symulacja UR5e + Robotiq 2F-85 w MuJoCo")
+    parser.add_argument(
+        "--scene",
+        type=str,
+        default="default",
+        choices=list_scenes(),
+        help=f"Scena do uruchomienia (dostępne: {', '.join(list_scenes())})",
+    )
+    args, _ = parser.parse_known_args()
+    return args
+
+
+ARGS = parse_args()
+model, data = gripper_connection.create_robot(ROBOT_PATH, GRIPPER_PATH, scene_name=ARGS.scene)
 
 gripper_actuator_id = gripper_connection.get_gripper_actuator_id(model)
 ctrl_range = model.actuator_ctrlrange[gripper_actuator_id]
@@ -42,18 +60,69 @@ lock = threading.Lock()
 
 def get_all_blocks_status(model, data):
     blocks = []
+    zones = []
+
     for i in range(model.nbody):
         body_name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, i)
-        if body_name and ("block" in body_name.lower() or "box" in body_name.lower()):
+        if not body_name:
+            continue
+
+        lower_name = body_name.lower()
+        if "block" in lower_name or "box" in lower_name:
             pos = data.xpos[i].copy()
             rot = data.xmat[i].reshape(3, 3).copy()
-            color = body_name.replace("block_", "").replace("box_", "")
+            raw = lower_name.replace("block_", "").replace("box_", "")
+            color = raw.split("_")[0]
             blocks.append(Block(name=body_name, position=pos, orientation=rot, color=color, height=0.04))
+        elif lower_name.startswith("zone_"):
+            pos = data.xpos[i].copy()
+            color = lower_name.replace("zone_", "").split("_")[0]
+            zones.append({
+                "name": body_name,
+                "color": color,
+                "position": [round(float(pos[0]), 4), round(float(pos[1]), 4), 0.0],
+            })
 
     for b in blocks:
         b.update_state(blocks)
 
-    return [b.to_dict() for b in blocks]
+    for z in zones:
+        zx, zy = z["position"][0], z["position"][1]
+        candidate_slots = [
+            [round(zx, 4), round(zy, 4), 0.02],
+            [round(zx - 0.065, 4), round(zy - 0.065, 4), 0.02],
+            [round(zx + 0.065, 4), round(zy - 0.065, 4), 0.02],
+            [round(zx - 0.065, 4), round(zy + 0.065, 4), 0.02],
+            [round(zx + 0.065, 4), round(zy + 0.065, 4), 0.02],
+        ]
+        free_slot = None
+        for sx, sy, sz in candidate_slots:
+            occupied = any(
+                np.hypot(b.position[0] - sx, b.position[1] - sy) < 0.05 and b.position[2] < 0.05
+                for b in blocks
+            )
+            if not occupied:
+                free_slot = [sx, sy, sz]
+                break
+
+        if free_slot is None:
+            in_zone = [b for b in blocks if np.hypot(b.position[0] - zx, b.position[1] - zy) < 0.12]
+            if in_zone:
+                top_b = max(in_zone, key=lambda b: b.position[2])
+                free_slot = [
+                    round(float(top_b.position[0]), 4),
+                    round(float(top_b.position[1]), 4),
+                    round(float(top_b.position[2]) + 0.04, 4),
+                ]
+            else:
+                free_slot = [round(zx, 4), round(zy, 4), 0.02]
+
+        z["next_free_slot"] = free_slot
+
+    result = {"blocks": [b.to_dict() for b in blocks]}
+    if zones:
+        result["zones"] = zones
+    return result
 
 
 def wait_for_arm(timeout: float = 8.0, ctrl_tol: float = 1e-3, pos_tol: float = 0.04, vel_tol: float = 0.03) -> bool:
@@ -97,7 +166,11 @@ def move_to_pose(ik: DifferentialIK, target_pos: np.ndarray, target_rot: np.ndar
     with lock:
         q_target = q_sol.copy()
 
-    return wait_for_arm()
+    ok = wait_for_arm()
+    if not ok:
+        with lock:
+            q_target = data.qpos[:6].copy()
+    return ok
 
 
 def zmq_server_thread():
@@ -172,11 +245,11 @@ def zmq_server_thread():
             elif cmd_type == "get_blocks_state":
                 with lock:
                     blocks_data = get_all_blocks_status(model, data)
-                socket.send_json({"status": "ok", "message": str(blocks_data)})
+                socket.send_json({"status": "ok", "message": json.dumps(blocks_data, ensure_ascii=False)})
 
             elif cmd_type == "take_at":
                 x, y, z = float(payload.get("x", 0)), float(payload.get("y", 0)), float(payload.get("z", 0))
-                z_grasp = max(z, 0.018)
+                z_grasp = max(z + 0.01, 0.028)
 
                 set_gripper_and_wait(GRIPPER_MIN_CTRL)
                 if not move_to_pose(ik, np.array([x, y, z_grasp + 0.12]), HOME_ROT):
@@ -193,14 +266,19 @@ def zmq_server_thread():
 
             elif cmd_type == "put_at":
                 x, y, z = float(payload.get("x", 0)), float(payload.get("y", 0)), float(payload.get("z", 0))
+                z_place = max(z + 0.01, 0.028) + 0.002
 
-                if not move_to_pose(ik, np.array([x, y, z + 0.12]), HOME_ROT):
+                if not move_to_pose(ik, np.array([x, y, z_place + 0.12]), HOME_ROT):
                     socket.send_json({"status": "error", "message": f"Nie udało się dojechać nad miejsce odłożenia [{x}, {y}, {z}]."})
                     continue
 
-                if not move_to_pose(ik, np.array([x, y, z + 0.002]), HOME_ROT):
+                if not move_to_pose(ik, np.array([x, y, z_place]), HOME_ROT):
                     socket.send_json({"status": "error", "message": f"Nie udało się opuścić klocka na pozycję [{x}, {y}, {z}]."})
                     continue
+
+                set_gripper_and_wait(GRIPPER_MIN_CTRL)
+                move_to_pose(ik, np.array([x, y, z_place + 0.15]), HOME_ROT)
+                socket.send_json({"status": "ok", "message": f"Odłożono klocek na pozycji [{x}, {y}, {z}] i podniesiono końcówkę."})
 
                 set_gripper_and_wait(GRIPPER_MIN_CTRL)
                 move_to_pose(ik, np.array([x, y, z + 0.15]), HOME_ROT)
@@ -216,10 +294,14 @@ def main():
     server_thread = threading.Thread(target=zmq_server_thread, daemon=True)
     server_thread.start()
 
+    render_interval = 1.0 / 60.0
+    last_render = 0.0
+
     with mujoco.viewer.launch_passive(model, data) as viewer:
         while viewer.is_running():
             step_start = time.time()
             dt = model.opt.timestep
+            now = time.time()
 
             with lock:
                 arm_diff = q_target - data.ctrl[:6]
@@ -231,7 +313,10 @@ def main():
                 data.ctrl[gripper_actuator_id] += np.clip(g_diff, -max_g_step, max_g_step)
 
                 mujoco.mj_step(model, data)
-                viewer.sync()
+
+                if now - last_render >= render_interval:
+                    viewer.sync()
+                    last_render = now
 
             elapsed = time.time() - step_start
             if elapsed < dt:

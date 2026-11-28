@@ -14,9 +14,13 @@ MODEL_NAME = "qwen3.5:4b"
 OLLAMA_HOST = "http://172.22.144.1:11434"
 HISTORY_FILE = "chat_history.json"
 TEMPERATURE = 0.2
-NUM_PREDICT = 2048
-MAX_CONTEXT_MESSAGES = 50
-MAX_TOOL_STEPS = 15
+TOP_P = None
+TOP_K = None
+THINKING = True # Jeśli True, model będzie "myślał" dłużej, generując bardziej przemyślane odpowiedzi.
+NUM_PREDICT = 4096
+NUM_CTX = 16384
+MAX_CONTEXT_MESSAGES = 120
+MAX_TOOL_STEPS = 45
 
 ZMQ_ADDRESS = "tcp://127.0.0.1:5555"
 ZMQ_TIMEOUT_MS = 30000  # 25 s: wystarczająco długo dla pełnego take_at / put_at
@@ -145,15 +149,44 @@ class ChatBot:
         clean_input = sanitize_surrogates(user_input)
         self.history.append({"role": "user", "content": clean_input})
 
+        pending_state_check = False
+        nudged_after_put = False
+        used_tools = False
+        continuation_nudges = 0
+        nudge_continue = False
+
+        mid_task_markers = (
+            "teraz pobier", "teraz bior", "teraz przen", "teraz układ",
+            "teraz odkład", "teraz stawiam", "kolejny klocek", "następny klocek",
+        )
+
         try:
             for _ in range(MAX_TOOL_STEPS):
                 messages_to_send = self.get_messages_for_model()
+                if nudged_after_put:
+                    messages_to_send.append({
+                        "role": "user",
+                        "content": "ZANIM odpowiesz użytkownikowi, wywołaj teraz get_blocks_state(), aby zweryfikować stan sceny po ostatnim put_at().",
+                    })
+                elif nudge_continue:
+                    messages_to_send.append({
+                        "role": "user",
+                        "content": "Kontynuuj wykonywanie zadania — wywołaj teraz kolejne narzędzie (tool_call), dopóki całość nie będzie ukończona.",
+                    })
+                    nudge_continue = False
+
                 response = self.client.chat(
                     model=self.model,
                     messages=messages_to_send,
                     tools=ROBOT_TOOLS,
-                    think=False,
-                    options={"temperature": TEMPERATURE, "max_tokens": 8196}
+                    think=THINKING,
+                    options={
+                        "temperature": TEMPERATURE,
+                        "top_p": TOP_P,
+                        "top_k": TOP_K,
+                        "num_predict": NUM_PREDICT,
+                        "num_ctx": NUM_CTX,
+                    },
                 )
 
                 msg = response.get("message", {})
@@ -165,70 +198,58 @@ class ChatBot:
                     msg_dict = msg
 
                 msg_dict = sanitize_surrogates(msg_dict)
+                thinking = (msg_dict.get("thinking") or "").strip()
                 tool_calls = msg_dict.get("tool_calls") or []
-                content = msg_dict.get("content", "")
+                content = (msg_dict.get("content") or "").strip()
+
+                if thinking:
+                    print(f"\n[MYŚLENIE] {thinking}\n")
 
                 if tool_calls:
+                    nudged_after_put = False
+                    used_tools = True
                     self.history.append(msg_dict)
 
                     for call in tool_calls:
                         fn_name = call.get("function", {}).get("name")
                         args = call.get("function", {}).get("arguments", {})
 
-                        if fn_name == "rotate_joint_by":
-                            payload = {
-                                "type": "joint",
-                                "joint_index": args.get("joint_index"),
-                                "angle_value": args.get("delta_angle"),
-                                "unit": args.get("unit", "degrees"),
-                                "mode": "relative"
-                            }
-                        elif fn_name == "set_joint_to":
-                            payload = {
-                                "type": "joint",
-                                "joint_index": args.get("joint_index"),
-                                "angle_value": args.get("target_angle"),
-                                "unit": args.get("unit", "degrees"),
-                                "mode": "absolute"
-                            }
-                        elif fn_name == "control_gripper":
-                            payload = {
-                                "type": "gripper",
-                                "action": args.get("action"),
-                                "value": args.get("value", 0.0)
-                            }
-                        elif fn_name == "move_effector_by":
-                            payload = {
-                                "type": "effector",
-                                "dx": args.get("dx"),
-                                "dy": args.get("dy"),
-                                "dz": args.get("dz")
-                            }
-                        elif fn_name == "get_blocks_state":
-                            payload = {"type": "get_blocks_state"}
-                        elif fn_name == "take_at":
-                            payload = {
-                                "type": "take_at",
-                                "x": args.get("x"),
-                                "y": args.get("y"),
-                                "z": args.get("z")
-                            }
-                        elif fn_name == "put_at":
-                            payload = {
-                                "type": "put_at",
-                                "x": args.get("x"),
-                                "y": args.get("y"),
-                                "z": args.get("z")
-                            }
-                        else:
+                        if fn_name == "take_at" and pending_state_check:
+                            res_msg = (
+                                "[!] Zasada bezpieczeństwa: po put_at() musisz najpierw wywołać "
+                                "get_blocks_state(), aby sprawdzić aktualny stan sceny przed kolejnym take_at()."
+                            )
+                            print(f"\n[GUARDRAIL] -> {res_msg}\n")
+                            self.history.append({"role": "tool", "content": res_msg})
+                            continue
+
+                        payload = build_payload(fn_name, args)
+                        if payload is None:
                             continue
 
                         res_msg = send_to_mujoco_simulation(payload)
                         print(f"\n[AKCJA ROBOTA] -> {res_msg}\n")
                         self.history.append({"role": "tool", "content": res_msg})
 
+                        if fn_name == "put_at":
+                            pending_state_check = True
+                        elif fn_name == "get_blocks_state":
+                            pending_state_check = False
+
                     self.save_history()
-                    # Kontynuujemy pętlę, aby model zobaczył wynik narzędzia i wykonał kolejny krok
+                    continue
+
+                if pending_state_check and not nudged_after_put:
+                    nudged_after_put = True
+                    continue
+
+                # Gdy model 4B z think=True zwróci puste content/tool_calls lub przerwie narracją w połowie zadania
+                if continuation_nudges < 3 and (
+                    (not content and thinking)
+                    or (content and used_tools and any(m in content.lower() for m in mid_task_markers))
+                ):
+                    continuation_nudges += 1
+                    nudge_continue = True
                     continue
 
                 if content:
@@ -236,6 +257,8 @@ class ChatBot:
                     self.history.append({"role": "assistant", "content": content})
                     self.save_history()
                 break
+            else:
+                print("\n[!] Osiągnięto limit kroków (MAX_TOOL_STEPS).\n")
 
         except Exception as e:
             print(f"\n[!] Błąd komunikacji z Ollamą: {e}")
