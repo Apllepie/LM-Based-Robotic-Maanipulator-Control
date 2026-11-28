@@ -1,25 +1,18 @@
-import json
-import os
-import re
-import sys
-import zmq
 from pathlib import Path
-from ollama import Client
-
-try:
-    from prompts import BASE_SYSTEM_INSTRUCTION, ROBOT_TOOLS
-except ImportError:
-    from SLM.prompts import BASE_SYSTEM_INSTRUCTION, ROBOT_TOOLS
-
-# Add src/ to sys.path so "config" and "SLM.*" always import cleanly
+import sys
 SRC_DIR = str(Path(__file__).resolve().parent.parent)
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 import config
+import json
+import os
+import re
 
+from ollama import Client
+from SLM.prompts import BASE_SYSTEM_INSTRUCTION, ROBOT_TOOLS
+from SLM.zmq_client import ZmqRobotClient, build_payload
 
-zmq_context = zmq.Context()
 
 
 def sanitize_surrogates(data):
@@ -32,72 +25,6 @@ def sanitize_surrogates(data):
     return data
 
 
-def send_to_mujoco_simulation(payload: dict) -> str:
-    """Wysyła ramkę JSON przez gniazdo ZeroMQ REQ."""
-    socket = zmq_context.socket(zmq.REQ)
-    socket.setsockopt(zmq.RCVTIMEO, config.ZMQ_TIMEOUT_MS)
-    socket.setsockopt(zmq.SNDTIMEO, 5000)
-
-    try:
-        socket.connect(config.ZMQ_CONNECT_ADDRESS)
-        socket.send_json(payload)
-        response = socket.recv_json()
-        return response.get("message", "Wykonano.")
-    except zmq.Again:
-        return "[!] Błąd 0MQ: Timeout. Upewnij się, że symulacja `python3 src/main.py` jest uruchomiona."
-    except Exception as e:
-        return f"[!] Błąd komunikacji 0MQ: {e}"
-    finally:
-        socket.close()
-
-
-def build_payload(fn_name: str, args: dict) -> dict | None:
-    if fn_name == "rotate_joint_by":
-        return {
-            "type": "joint",
-            "joint_index": args.get("joint_index"),
-            "angle_value": args.get("delta_angle"),
-            "unit": args.get("unit", "degrees"),
-            "mode": "relative",
-        }
-    elif fn_name == "set_joint_to":
-        return {
-            "type": "joint",
-            "joint_index": args.get("joint_index"),
-            "angle_value": args.get("target_angle"),
-            "unit": args.get("unit", "degrees"),
-            "mode": "absolute",
-        }
-    elif fn_name == "control_gripper":
-        return {
-            "type": "gripper",
-            "action": args.get("action"),
-            "value": args.get("value", 0.0),
-        }
-    elif fn_name == "move_effector_by":
-        return {
-            "type": "effector",
-            "dx": args.get("dx"),
-            "dy": args.get("dy"),
-            "dz": args.get("dz"),
-        }
-    elif fn_name == "get_blocks_state":
-        return {"type": "get_blocks_state"}
-    elif fn_name == "take_at":
-        return {
-            "type": "take_at",
-            "x": args.get("x"),
-            "y": args.get("y"),
-            "z": args.get("z"),
-        }
-    elif fn_name == "put_at":
-        return {
-            "type": "put_at",
-            "x": args.get("x"),
-            "y": args.get("y"),
-            "z": args.get("z"),
-        }
-    return None
 
 
 class ChatBot:
@@ -106,6 +33,7 @@ class ChatBot:
         self.model = model
         self.history_file = history_file
         self.history = self.load_history()
+        self.robot = ZmqRobotClient()
 
     def load_history(self) -> list:
         if os.path.exists(self.history_file) and os.path.getsize(self.history_file) > 0:
@@ -221,7 +149,7 @@ class ChatBot:
                         if payload is None:
                             continue
 
-                        res_msg = send_to_mujoco_simulation(payload)
+                        res_msg = self.robot.send(payload) 
                         print(f"\n[AKCJA ROBOTA] -> {res_msg}\n")
                         self.history.append({"role": "tool", "content": res_msg})
 
